@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Inventario Ceste - FINALE</title>
+<style>
+  body { background:#000; color:#fff; font-family:Arial; margin:0; padding:15px; text-align:center; }
+  .container { max-width:600px; margin:0 auto; }
+  h1 { margin:20px 0 10px; font-size:2em; }
+  input { 
+    font-size:1.6em; padding:18px; margin:15px 8px; border-radius:15px; 
+   …
+    background:#333; color:white; width:88%; text-align:center;
+  }
+  button { 
+    font-size:1.5em; padding:18px 30px; margin:12px; border-radius:15px; 
+    background:orange; color:black; font-weight:bold; border:none; cursor:pointer;
+  }
+  .btn-big { padding:20px 50px; font-size:1.8em; }
+  #reader { width:100%; max-width:480px; margin:25px auto; display:none; border:6px solid orange; border-radius:20px; }
+  #message { color:lime; font-weight:bold; font-size:1.6em; min-height:50px; }
+  .stats { font-size:2em; color:orange; margin:25px 0; }
+  .last-record { background:#222; padding:25px; border-radius:20px; margin:25px auto; font-size:1.5em; max-width:520px; }
+</style>
+<script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+</head>
+<body>
+
+<div class="container">
+  <h1>Inventario Ceste</h1>
+  <div class="stats">Totale: <span id="totalCount">0</span></div>
+
+  <!-- Step 1: Coupon -->
+  <div id="stepCoupon">
+    <p style="font-size:1.4em"><strong>1. Coupon (6 cifre)</strong></p>
+    <input id="couponInput" type="tel" inputmode="numeric" pattern="[0-9]*" placeholder="123456" maxlength="6" autofocus />
+    <br>
+    <button id="scanCouponBtn" class="btn-big">Scansiona Coupon</button>
+    <button id="nextBtn" class="btn-big">AVANTI</button>
+  </div>
+
+  <!-- Step 2: Posizione -->
+  <div id="stepPosition" style="display:none;">
+    <p style="font-size:1.4em"><strong>2. Posizione (C0049201)</strong></p>
+    <input id="positionInput" type="tel" inputmode="numeric" placeholder="C0049201" maxlength="10" />
+    <br>
+    <button id="scanPositionBtn" class="btn-big">Scansiona Posizione</button>
+    <button id="saveManualBtn" class="btn-big">SALVA</button>
+  </div>
+
+  <div id="reader"></div>
+  <p id="message"></p>
+
+  <div id="lastRecord" class="last-record" style="display:none;">
+    <strong>Ultima cesta:</strong><br>
+    <span id="lastText"></span>
+  </div>
+
+  <button id="exportBtn">Esporta CSV</button>
+  <button id="clearAllBtn" style="background:red;">Cancella Tutto</button>
+</div>
+
+<!-- Suono BIP -->
+<audio id="beep" src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="></audio>
+
+<script>
+let records = [];
+let currentCoupon = "";
+let html5QrCode = null;
+const STORAGE_KEY = "inventario_ceste_finale";
+
+// BIP forte!
+function bip() {
+  const beep = document.getElementById("beep");
+  beep.currentTime = 0;
+  beep.play().catch(() => {}); // ignora errori se non permesso autoplay
+}
+
+// Carica e salva
+function load() {
+  const data = localStorage.getItem(STORAGE_KEY);
+  if (data) records = JSON.parse(data);
+  document.getElementById("totalCount").textContent = records.length;
+}
+function save() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+  document.getElementById("totalCount").textContent = records.length;
+}
+load();
+
+// PARSING CORRETTO per C0049201 → Fila 492, Colonna 01
+function parsePosition(code) {
+  const numeri = code.replace(/\D/g, ''); // solo numeri
+  if (numeri.length < 8) return { fila: "000", colonna: "00" };
+
+  const fila = numeri.substring(3, 6);     // cifre 4-5-6 → 492
+  const colonna = numeri.slice(-2);        // ultime 2 cifre → 01
+  return { 
+    fila: fila.padStart(3, '0'), 
+    colonna: colonna.padStart(2, '0') 
+  };
+}
+
+function msg(text, color = "lime") {
+  const m = document.getElementById('message');
+  m.style.color = color;
+  m.textContent = text;
+  setTimeout(() => m.textContent = '', 2500);
+}
+
+function salva(coupon, posizioneRaw) {
+  const { fila, colonna } = parsePosition(posizioneRaw);
+  const ora = new Date().toLocaleString('it-IT');
+
+  records.push({ coupon, fila, colonna, posizioneRaw, ora });
+  save();
+
+  document.getElementById("lastText").innerHTML = 
+    `Coupon: <strong>${coupon}</strong><br>
+     Fila: <strong>${fila}</strong> | Colonna: <strong>${colonna}</strong><br>
+     <small>${ora}</small>`;
+  document.getElementById("lastRecord").style.display = "block";
+
+  msg("SALVATO!", "lime");
+  bip();
+
+  // Reset
+  currentCoupon = "";
+  document.getElementById("stepCoupon").style.display = "block";
+  document.getElementById("stepPosition").style.display = "none";
+  document.getElementById("couponInput").value = "";
+  document.getElementById("positionInput").value = "";
+  document.getElementById("couponInput").focus();
+  stopScanner();
+}
+
+// Scanner
+function startScanner(callback) {
+  document.getElementById("reader").style.display = "block";
+  html5QrCode = new Html5Qrcode("reader");
+  html5QrCode.start(
+    { facingMode: "environment" },
+    { fps: 12, qrbox: { width: 320, height: 320 } },
+    text => {
+      callback(text.trim());
+      bip();
+    },
+    () => {}
+  ).catch(() => msg("Errore fotocamera", "red"));
+}
+function stopScanner() {
+  if (html5QrCode) {
+    html5QrCode.stop();
+    html5QrCode = null;
+  }
+  document.getElementById("reader").style.display = "none";
+}
+
+// EVENTI
+document.getElementById("nextBtn").onclick = () => {
+  const val = document.getElementById("couponInput").value.trim();
+  if (/^\d{6}$/.test(val)) {
+    currentCoupon = val;
+    document.getElementById("stepCoupon").style.display = "none";
+    document.getElementById("stepPosition").style.display = "block";
+    document.getElementById("positionInput").focus();
+    bip();
+  } else {
+    msg("Errore: 6 cifre!", "red");
+  }
+};
+
+document.getElementById("scanCouponBtn").onclick = () => {
+  startScanner(text => {
+    const num = text.replace(/\D/g, '').substring(0,6);
+    if (num.length === 6) {
+      document.getElementById("couponInput").value = num;
+      currentCoupon = num;
+      stopScanner();
+      document.getElementById("stepCoupon").style.display = "none";
+      document.getElementById("stepPosition").style.display = "block";
+      document.getElementById("positionInput").focus();
+      bip();
+    }
+  });
+};
+
+document.getElementById("scanPositionBtn").onclick = () => {
+  startScanner(text => {
+    stopScanner();
+    salva(currentCoupon, text);
+  });
+};
+
+document.getElementById("saveManualBtn").onclick = () => {
+  const pos = document.getElementById("positionInput").value.trim();
+  if (pos.length >= 8 && pos.match(/C?\d{7,}/)) {
+    salva(currentCoupon, pos);
+  } else {
+    msg("Codice posizione non valido!", "red");
+  }
+};
+
+// Invio da tastiera
+document.getElementById("couponInput").addEventListener("keyup", e => {
+  if (e.key === "Enter") document.getElementById("nextBtn").click();
+});
+document.getElementById("positionInput").addEventListener("keyup", e => {
+  if (e.key === "Enter") document.getElementById("saveManualBtn").click();
+});
+
+// Esporta CSV
+document.getElementById("exportBtn").onclick = () => {
+  if (records.length === 0) return alert("Nessuna cesta");
+  let csv = "\uFEFFCoupon,Fila,Colonna,Posizione,Data Ora\n";
+  records.forEach(r => {
+    csv += `${r.coupon},${r.fila},${r.colonna},${r.posizioneRaw},"${r.ora}"\n`;
+  });
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `ceste_${new Date().toISOString().slice(0,10)}.csv`;
+  a.click();
+};
+
+// Cancella tutto
+document.getElementById("clearAllBtn").onclick = () => {
+  if (confirm("CANCELLARE TUTTO?")) {
+    records = [];
+    localStorage.removeItem(STORAGE_KEY);
+    load();
+    document.getElementById("lastRecord").style.display = "none";
+    msg("Cancellato tutto");
+  }
+};
+</script>
+</body>
+</html>
